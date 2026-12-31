@@ -16,15 +16,15 @@ Two entry points:
 Optionally, an async API layer for offloading heavy jobs off the request
 path:
 
-- **`api/main.py`** — a FastAPI service exposing `/upload`, `/jobs`, and
+- **`main.py`** — an optional FastAPI service exposing `/health`, `/upload`, `/jobs`, and
   `/jobs/{job_id}`, backed by S3 (uploads/outputs), SQS (job queue), and
   DynamoDB (job status).
-- **`api/worker.py`** — a long-running SQS consumer that downloads the
+- **`worker.py`** — a long-running SQS consumer that downloads the
   uploaded video, runs it through `verticalize.py`, uploads the result,
   and writes back a presigned download URL + status.
 
 **Security note:** job configuration submitted through `/jobs` is validated
-against a strict allowlist (`JobConfigIn` in `main.py`) before it ever
+against a strict allowlist (`JobConfigIn` in root-level `main.py`) before it ever
 reaches SQS, and independently re-validated in `worker.py` before being
 passed to `verticalize.py` — neither layer trusts client input to name a
 Whisper model or YOLO weights file, since those ultimately reach model
@@ -150,10 +150,11 @@ Everything above is optional-degrading rather than hard-required:
 | `scipy` | Falls back to Gaussian/EMA smoothing instead of Savitzky-Golay. |
 | `torch` | Only used for CUDA device selection (`_get_device`); CPU path works without it if YOLO itself doesn't need it either. |
 
-If your app also talks to a separate API/service layer, unrelated packages
-like `fastapi`, `uvicorn`, `boto3`, `python-multipart` may belong in your
-`requirements.txt` for that layer — they aren't imported anywhere in
-`app.py` or `verticalize.py`.
+The checked-in `requirements.txt` includes the dependencies for both the
+Streamlit app and the optional AWS-backed API/worker. You do not need AWS
+services to run the local Streamlit workflow, but the API and worker require
+pre-provisioned S3 buckets, an SQS queue, a DynamoDB table, and AWS credentials
+with the appropriate permissions.
 
 ---
 
@@ -175,6 +176,35 @@ Then in the browser:
    *Verticalize N Clips*.
 6. Download the output video (and `.srt` if subtitles were burned), and the
    generated thumbnails render alongside the result.
+
+The Streamlit app uses temporary local files and does not require cloud
+credentials. The default upload limits are 500 MB in Single Clip mode and
+2,000 MB in Auto-Clip mode.
+
+### Optional AWS job API and worker
+
+The separately deployed FastAPI service and SQS worker use environment
+variables `INGEST_BUCKET`, `OUTPUT_BUCKET`, `QUEUE_URL`, and `TABLE_NAME`.
+They currently create AWS clients in the `us-east-1` region. Provision the
+resources and configure AWS credentials/permissions before starting either
+process. The API can be launched with:
+
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+Start the queue consumer in a worker environment with:
+
+```bash
+python worker.py
+```
+
+The API accepts a video upload at `POST /upload`, then a validated job request
+at `POST /jobs`, and exposes job status at `GET /jobs/{job_id}`. `GET /health`
+is a health endpoint. This AWS workflow is independent of the local Streamlit
+UI; the current UI does not submit jobs to that API. The API does not implement
+authentication and enables permissive CORS, so put it behind suitable access
+controls before exposing it beyond a trusted environment.
 
 ---
 
@@ -268,7 +298,7 @@ sports; `cinematic_config` for cinematic).
   a matching `.rf-output-player` class (capped height, centered, subtle
   shadow) so the main output gets the same disciplined sizing treatment.
 
-**v8.1** — critical security fix (`api/main.py` + `api/worker.py`) and a
+**v8.1** — critical security fix (`main.py` + `worker.py`) and a
 major hardening/cleanup pass on `verticalize.py`:
 
 - **Critical, fixed**: `main.py` used to accept an arbitrary client-supplied
@@ -510,6 +540,7 @@ normalization, lower-third awareness, portrait extraction.
 - Thumbnail scoring is intentionally lightweight (no face/YOLO detection)
   so it stays cheap to run on every clip in a large batch — it optimizes
   for sharpness/exposure/color, not "best framing of a person."
-- `fastapi` / `uvicorn` / `boto3` / `python-multipart`, if present in your
-  environment's `requirements.txt`, are not used by anything in this repo —
-  only relevant if you're running a separate API/service layer alongside it.
+- The local Streamlit workflow does not need AWS resources. The optional
+  FastAPI/SQS service uses `fastapi`, `uvicorn`, `boto3`, and
+  `python-multipart`, all of which are already included in this repository's
+  `requirements.txt`.
